@@ -1,0 +1,55 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TEST_DIR}/nvm"
+NVM_CACHE_DIR="${TEST_DIR}/cache"
+HOME="${TEST_DIR}/home"
+export NVM_DIR NVM_CACHE_DIR HOME
+mkdir -p "${NVM_DIR}" "${HOME}" "${TEST_DIR}/other/bin" || die 'could not create fixture directories'
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG NVM_SYMLINK_CURRENT npm_config_prefix NPM_CONFIG_PREFIX PREFIX
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+nvm_die_on_prefix() { return 0; }
+
+SOURCE='v20.0.0'
+make_fake_node "${SOURCE}" || die 'fake node could not be made'
+
+# an npm from another installation, whose built-in config has its own prefix
+cat > "${TEST_DIR}/other/bin/npm" <<'NPM' || die 'could not make the other npm'
+#!/bin/sh
+[ "$*" = 'list -g --depth=0' ] || exit 1
+if [ "${npm_config_prefix-}" = "${SOURCE_PREFIX}" ]; then
+  printf '%s\n' "${npm_config_prefix}/lib" '+-- from-source@1.0.0'
+else
+  printf '%s\n' '/other/lib' '+-- from-other@1.0.0'
+fi
+NPM
+chmod +x "${TEST_DIR}/other/bin/npm" || die 'could not make the other npm executable'
+SOURCE_PREFIX="$(nvm_version_path "${SOURCE}")"
+export SOURCE_PREFIX
+PATH="${TEST_DIR}/other/bin:${PATH}"
+
+try nvm_npm_global_modules "${SOURCE}" --resolved
+[ "${CAPTURED_EXIT_CODE}" = 0 ] || die "expected exit code 0, got ${CAPTURED_EXIT_CODE}"
+[ "${CAPTURED_STDOUT}" = 'from-source@1.0.0 //// ' ] || die "expected the source version's packages, got >${CAPTURED_STDOUT}<"
+
+nvm_npm_global_modules "${SOURCE}" --resolved >/dev/null || die 'listing packages failed'
+[ -z "${npm_config_prefix-}" ] || die "npm_config_prefix leaked: >${npm_config_prefix}<"
+
+# the system npm's own prefix is the right one for the system version
+nvm() { return 0; }
+try nvm_npm_global_modules system --resolved
+[ "${CAPTURED_STDOUT}" = 'from-other@1.0.0 //// ' ] || die "expected the system version's packages, got >${CAPTURED_STDOUT}<"
